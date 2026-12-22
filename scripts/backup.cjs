@@ -1,0 +1,3 @@
+'use strict';
+const {backup}=require('node:sqlite'),{openDB}=require('../model.cjs');const fs=require('node:fs'),path=require('node:path');
+(async()=>{const db=openDB(path.resolve(process.env.DATA_DIR||path.join(__dirname,'../data')));const dir=path.resolve(__dirname,'../backups');fs.mkdirSync(dir,{recursive:true,mode:0o700});const target=path.join(dir,'portfolio-'+new Date().toISOString().replace(/[:.]/g,'-')+'.sqlite');try{await backup(db,target);fs.chmodSync(target,0o600);console.log('Created private database backup:',target)}finally{db.close()}})().catch(e=>{console.error(e.message);process.exitCode=1});

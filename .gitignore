@@ -1,0 +1,7 @@
+node_modules/
+data/
+backups/
+.env
+.env.local
+*.sqlite*
+assets/Gambarino-Regular.woff2
