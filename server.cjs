@@ -1,6 +1,7 @@
 'use strict';
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),{randomBytes,timingSafeEqual}=require('node:crypto');
-const sharp=require('sharp'); const M=require('./model.cjs');
+const M=require('./model.cjs');
+const {MAX_UPLOAD_BYTES,uploadTypes,preparePhoto}=require('./media.cjs');
 const {createOwnerAuth,readOwnerConfig}=require('./owner-auth.cjs');
 const template=fs.readFileSync(path.join(__dirname,'private/public.template.html'),'utf8');
 const adminHTML=()=>fs.readFileSync(path.join(__dirname,'private/admin.html'),'utf8');
@@ -10,6 +11,12 @@ const assets={
  '/assets/owner.css':['owner.css','text/css; charset=utf-8'],
  '/assets/login.js':['login.js','text/javascript; charset=utf-8'],
  '/assets/admin.js':['admin.js','text/javascript; charset=utf-8'],
+ '/assets/about.css':['about.css','text/css; charset=utf-8'],
+ '/assets/about.js':['about.js','text/javascript; charset=utf-8'],
+ '/assets/work.css':['work.css','text/css; charset=utf-8'],
+ '/assets/work-cropnet.webp':['work-cropnet.webp','image/webp',{'Cache-Control':'public, max-age=86400'}],
+ '/assets/work-fitbitgo.webp':['work-fitbitgo.webp','image/webp',{'Cache-Control':'public, max-age=86400'}],
+ '/assets/work-homely.webp':['work-homely.webp','image/webp',{'Cache-Control':'public, max-age=86400'}],
  '/assets/contact-orbit.css':['contact-orbit.css','text/css; charset=utf-8'],
  '/assets/contact-orbit.js':['contact-orbit.js','text/javascript; charset=utf-8'],
  '/assets/car-route.js':['car-route.js','text/javascript; charset=utf-8'],
@@ -19,50 +26,127 @@ const assets={
 };
 const eHTML=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const eJSON=o=>JSON.stringify(o).replace(/[<>&\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
-const aboutHeadings=new Map([
- ['who am i','Who am I?'],
- ['the academic side','The Academic Side'],
- ['the wins','The Wins'],
- ['beyond the classroom','Beyond the Classroom'],
- ['current status','Current Status']
-]);
-const aboutLists=new Set(['The Academic Side','The Wins']);
+const aboutLines=body=>body.split(/\r?\n/).map(line=>line.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, '')).filter(Boolean);
+const aboutParagraphs=body=>body.split(/\r?\n[^\S\r\n]*\r?\n/).map(block=>block.trim()).filter(Boolean).map(block=>`<p>${eHTML(block)}</p>`).join('');
 
-function renderAbout(text=''){
- const groups=[{heading:'',blocks:[]}];
- for(const block of text.trim().split(/\r?\n(?:[^\S\r\n]*\r?\n)+/)){
-  if(!block.trim())continue;
-  const plain=block.trim();
-  const marker=plain.match(/^#{1,3}[ \t]+([^\r\n]+)$/);
-  const legacy=aboutHeadings.get(plain.replace(/[\s?.]+$/,'').toLowerCase());
-  const heading=marker?.[1]||legacy;
-  if(heading)groups.push({heading,blocks:[]});
-  else groups.at(-1).blocks.push(plain);
- }
- const cards=groups.filter(({heading,blocks})=>heading||blocks.length).map(({heading,blocks})=>{
-  const label=heading?`<h3>${eHTML(heading)}</h3>`:'';
-  const body=aboutLists.has(heading)&&blocks.length
-   ? `<ul>${blocks.map(block=>`<li>${eHTML(block)}</li>`).join('')}</ul>`
-   : blocks.map(block=>`<p>${eHTML(block)}</p>`).join('');
-  return label+body;
+function aboutRail(id,title,intro,items){
+ const controls=items.length>1?`<div class="about-rail-controls" hidden>
+  <button type="button" data-step="-1" aria-controls="${id}-entries" aria-label="Previous ${id} entries" aria-disabled="true">‹</button>
+  <button type="button" data-step="1" aria-controls="${id}-entries" aria-label="Next ${id} entries">›</button>
+ </div>`:'';
+ const rail=items.length?`<ul id="${id}-entries" class="about-rail about-rail-${id}" aria-labelledby="about-${id}-title" data-about-rail>${items.join('')}</ul>`:'';
+ return `<div class="about-panel" id="about-${id}" data-about-topic="${id}">
+  <div class="about-rail-heading"><h3 id="about-${id}-title">${eHTML(title)}</h3>${controls}</div>
+  ${intro}${rail}
+  ${controls?`<progress class="about-rail-progress" aria-label="Position in ${id} entries" max="1" value="0" hidden></progress>`:''}
+ </div>`;
+}
+
+function aboutDisplayTitle(first,second){
+ const colorLine=(text,color)=>text?`<span class="about-display-${color}">${eHTML(text)}</span>`:'';
+ return [colorLine(first,'cobalt'),colorLine(second,'saffron')].filter(Boolean).join(' ');
+}
+
+function renderAboutExperience(copy){
+ const legacy=copy.aboutBeyondBody===M.defaults.aboutBeyondBody;
+ const lines=legacy
+  ? ['2 academic internships | 2 academic credits each | College facilitated, first year']
+  : aboutLines(copy.aboutBeyondBody);
+ const tiles=lines.map(line=>{
+  const [title,credit,...details]=line.split(/\s+\|\s+/);
+  return `<li class="about-experience-tile">
+   <div class="about-experience-card">
+    <h4>${eHTML(title)}</h4>
+    ${credit?`<p class="about-experience-credit">${eHTML(credit)}</p>`:''}
+    ${details.length?`<p class="about-experience-context">${eHTML(details.join(' | '))}</p>`:''}
+   </div>
+  </li>`;
  });
- const [lead='',...details]=cards;
+ return `<div class="about-panel" id="about-experience" data-about-topic="experience">
+  <h3>${eHTML(copy.aboutBeyondTitle||'Experience')}</h3>
+  ${tiles.length?`<ul class="about-experience-list">${tiles.join('')}</ul>`:''}
+ </div>`;
+}
+
+function renderAbout(copy){
+ const academicTitle=copy.aboutAcademicsTitle||'Academics';
+ const winsTitle=copy.aboutWinsTitle||'Wins';
+ const academics=aboutLines(copy.aboutAcademicsBody);
+ const score=/^(.+?):\s*(\d+(?:\.\d+)?(?:%|\s*\/\s*\d+(?:\.\d+)?)?)$/;
+ // Earlier entries may have multiple grades joined with a pipe on one line.
+ const metricParts=line=>line.split(/\s*\|\s*/);
+ const hasMetrics=line=>metricParts(line).every(part=>score.test(part));
+ const intro=academics.length&&!hasMetrics(academics[0])?`<p>${eHTML(academics.shift())}</p>`:'';
+ const academicItems=academics.flatMap(line=>hasMetrics(line)?metricParts(line).map(part=>{
+  const [,label,value]=part.match(score);
+  return `<li><strong>${eHTML(value)}</strong><span>${eHTML(label)}</span></li>`;
+ }):[`<li><span>${eHTML(line)}</span></li>`]);
+
+ const wins=aboutLines(copy.aboutWinsBody).map(line=>{
+  const detailIndex=line.indexOf(' | ');
+  const headline=detailIndex<0?line:line.slice(0,detailIndex);
+  const description=detailIndex<0?'':line.slice(detailIndex+3).trim();
+  const separator=headline.indexOf(' — ');
+  const title=separator<0?headline:headline.slice(0,separator);
+  const event=separator<0?'':headline.slice(separator+3);
+  const rings=Array.from({length:5},()=>'<span></span>').join('');
+  return `<li class="about-win-tile"><article class="about-win-card">
+   <div class="about-win-glass" aria-hidden="true"></div>
+   <div class="about-win-rings" aria-hidden="true">${rings}</div>
+   <div class="about-win-copy"><h4>${eHTML(title)}</h4>${event?`<p>${eHTML(event)}</p>`:''}
+   ${description?`<details><summary>View more</summary><p>${eHTML(description)}</p></details>`:''}</div>
+  </article></li>`;
+ });
+
+ const legacyHeading=!copy.aboutLine2&&copy.aboutLine1.match(/^(Curiosity Gives)\s+(Birth to Innovation\.?)$/i);
+ const [,headlineFirst,headlineSecond]=legacyHeading||['',copy.aboutLine1,copy.aboutLine2];
+ const [statusFirst,...statusRest]=copy.aboutStatusTitle.trim().split(/\s+/);
+ const statusTitle=aboutDisplayTitle(statusFirst,statusRest.join(' '));
  return {
-  lead,
-  details:details.length?`<div class="about-details">${details.map(card=>`<div class="about-panel">${card}</div>`).join('')}</div>`:''
+  'about-headline':aboutDisplayTitle(headlineFirst,headlineSecond),
+  'about-lead':`${copy.aboutWhoTitle?`<h3>${eHTML(copy.aboutWhoTitle)}</h3>`:''}${aboutParagraphs(copy.aboutWhoBody)}`,
+  'about-status':`${statusTitle?`<h3 class="about-status-title">${statusTitle}</h3>`:''}${aboutParagraphs(copy.aboutStatusBody)}`,
+  'about-academics':aboutRail('academics',academicTitle,intro,academicItems),
+  'about-wins':aboutRail('wins',winsTitle,'',wins),
+  'about-experience':renderAboutExperience(copy)
  };
 }
 
+const projectCovers={
+ 'cropnetai':'cropnet',
+ 'cropnet':'cropnet',
+ 'fitbitgo':'fitbitgo',
+ 'homely':'homely'
+};
+
+function renderProject(site,index){
+ const title=site.copy[`project${index}Title`];
+ const category=site.copy[`project${index}Visual`].replace(/\.$/,'');
+ const description=site.copy[`project${index}Body`];
+ const coverKey=title.toLowerCase().replace(/[^a-z0-9]/g,'');
+ const cover=Object.hasOwn(projectCovers,coverKey)?projectCovers[coverKey]:null;
+ const image=site.projectImages[index-1];
+ const art=cover||image?`<figure class="project-art">
+  ${cover?`<img src="/assets/work-${cover}.webp" alt="" class="project-cover" width="1200" height="800" fetchpriority="low">`:''}
+  ${image?`<img class="project-image" src="/media/${image}" alt="${eHTML(title)} project image" decoding="async" fetchpriority="low">`:''}
+  ${cover?'<figcaption>Concept illustration</figcaption>':''}
+ </figure>`:'';
+ return `<article class="project${art?' has-art':''}" id="project-${index}" data-project-theme="${cover||'neutral'}">
+  <div class="project-copy">
+   ${category?`<p class="project-category">${eHTML(category)}</p>`:''}
+   <h3>${eHTML(title)}</h3>
+   <div class="project-description">${aboutParagraphs(description)}</div>
+  </div>
+  ${art}
+ </article>`;
+}
+
 function renderPublic(s){
- const about=renderAbout(s.copy.aboutBody);
- return template.replace(/\[\[(?:copy:([A-Za-z0-9]+)|project:([123])|(about-lead|about-details|public-name|public-data))\]\]/g,(_,key,project,data)=>{
+ const about=renderAbout(s.copy);
+ return template.replace(/\[\[(?:copy:([A-Za-z0-9]+)|project:([123])|(about-[a-z]+|public-name|public-data))\]\]/g,(_,key,project,data)=>{
   if(key)return eHTML(s.copy[key]??'');
-  if(project){
-   const id=s.projectImages[+project-1];
-   return id?`<img src="/media/${id}" alt="Project image" loading="lazy">`:'<div class="diagram" aria-hidden="true"><i></i><i></i><i></i></div>';
-  }
-  if(data==='about-lead')return about.lead;
-  if(data==='about-details')return about.details;
+  if(project)return renderProject(s,Number(project));
+  if(Object.hasOwn(about,data))return about[data];
   if(data==='public-name')return eHTML([s.copy.heroFirst,s.copy.heroLast].filter(Boolean).join(' ')||s.copy.brand||'Portfolio');
   return eJSON({achievements:s.achievements,memories:s.memories});
  });
@@ -96,7 +180,38 @@ function createServer({db,origin='http://127.0.0.1:3000',ownerConfig=readOwnerCo
  async function body(req,max){const len=req.headers['content-length'];if(len!==undefined&&(!/^\d+$/.test(len)||+len>max))error(413,'Request too large');const chunks=[];let n=0;for await(const chunk of req){n+=chunk.length;if(n>max){error(413,'Request too large')}chunks.push(chunk)}return Buffer.concat(chunks,n)}
  async function readJSON(req,max=128*1024){if((req.headers['content-type']||'').split(';')[0].trim()!=='application/json')error(415,'Expected JSON');try{return JSON.parse((await body(req,max)).toString('utf8'))}catch(e){if(e.status)throw e;error(400,'Malformed JSON')}}
  function throttle(bucket,limit,windowMs){const now=Date.now();db.prepare('DELETE FROM failures WHERE start<?').run(now-24*60*60*1000);const r=db.prepare('SELECT * FROM failures WHERE bucket=?').get(bucket);if(r&&now-r.start<windowMs){if(r.count>=limit)error(429,'Too many attempts. Please try again later.');db.prepare('UPDATE failures SET count=count+1 WHERE bucket=?').run(bucket)}else db.prepare('INSERT INTO failures VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET start=excluded.start,count=1').run(bucket,now)}
- function stateResponse(){const s=M.state(db);return {...s,socialLinkLimit:M.MAX_SOCIAL_LINKS,media:db.prepare('SELECT id,size,created FROM media ORDER BY created DESC').all(),audit:db.prepare('SELECT created,event FROM audit ORDER BY id DESC LIMIT 20').all()}}
+ function stateResponse(){
+  const state=M.state(db);
+  const historicalPhotos=new Set();
+  for(const row of db.prepare('SELECT content FROM history').iterate()){
+   for(const id of M.mediaRefs(JSON.parse(row.content)))historicalPhotos.add(id);
+  }
+  return {
+   ...state,socialLinkLimit:M.MAX_SOCIAL_LINKS,galleryLimit:M.MAX_GALLERY_ITEMS,
+   media:db.prepare('SELECT id,size,created FROM media ORDER BY created DESC').all(),
+   historicalPhotos:[...historicalPhotos],
+   audit:db.prepare('SELECT created,event FROM audit ORDER BY id DESC LIMIT 20').all()
+  };
+ }
+ function deletePhoto(id,removeFromHistory){
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   const {draft,published}=M.state(db);
+   if(M.mediaRefs(draft).has(id))error(409,'This photo is in the saved draft. Remove its uses and save the draft first.');
+   if(M.mediaRefs(published).has(id))error(409,'This photo is on the published site. Publish the draft removal first.');
+   const entries=db.prepare('SELECT id,content FROM history').all()
+    .map(row=>({id:row.id,content:JSON.parse(row.content)}))
+    .filter(row=>M.mediaRefs(row.content).has(id));
+   if(entries.length&&!removeFromHistory)error(409,'This photo is used in publication history. Confirm deletion from previous versions.');
+   const update=db.prepare('UPDATE history SET content=? WHERE id=?');
+   for(const entry of entries){
+    update.run(JSON.stringify(M.removeMediaRef(entry.content,id)),entry.id);
+   }
+   if(!db.prepare('DELETE FROM media WHERE id=?').run(id).changes)error(404,'Photo not found.');
+   M.audit(db,entries.length?'Photo deleted from library and publication history':'Unused photo deleted');
+   db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e}
+ }
  function revision(v,s){if(!Number.isSafeInteger(v)||v!==s.revision)error(409,'Content changed in another tab. Reload the dashboard before saving.')}
  const ownerAuth=createOwnerAuth({
   db,secure,config:ownerConfig,googleClient,templates:{login:loginHTML,totp:totpHTML},
@@ -120,22 +235,37 @@ function createServer({db,origin='http://127.0.0.1:3000',ownerConfig=readOwnerCo
     catch(e){if(e.code==='ENOENT')error(404,'Asset not found');throw e}
    }
    const publicMedia=p.match(/^\/media\/([a-f0-9]{32})$/);if(method==='GET'&&publicMedia){if(!M.mediaRefs(M.state(db).published,{publicOnly:true}).has(publicMedia[1]))error(404,'Not found');const r=db.prepare('SELECT bytes FROM media WHERE id=?').get(publicMedia[1]);if(!r)error(404,'Not found');return respond(res,200,Buffer.from(r.bytes),'image/webp')}
-   if(!p.startsWith('/api/admin/'))error(404,'Not found');const session=requireOwner(req);if(method!=='GET'){csrf(req,session);throttle('write-owner',120,60000)}
+   if(!p.startsWith('/api/admin/'))error(404,'Not found');const session=requireOwner(req);if(method!=='GET'){csrf(req,session);
+    if(method==='POST'&&p==='/api/admin/media')throttle('upload-owner',150,60000);
+    else throttle('write-owner',120,60000);
+   }
    if(method==='GET'&&p==='/api/admin/state')return json(res,200,{...stateResponse(),csrf:session.csrf});
    if(method==='POST'&&p==='/api/admin/logout'){db.prepare('DELETE FROM mfa_sessions WHERE token=?').run(session.token);M.audit(db,'Owner signed out');return json(res,200,{ok:true},{'Set-Cookie':ownerAuth.clearSession()})}
-   if(method==='PUT'&&p==='/api/admin/draft'){const input=await readJSON(req);const s=M.state(db);revision(input?.revision,s);const draft=M.content(db,input.content,s.draft.socialLinks);db.prepare('UPDATE state SET draft=?,revision=revision+1 WHERE id=1').run(JSON.stringify(draft));M.audit(db,'Draft saved');return json(res,200,stateResponse())}
+   if(method==='PUT'&&p==='/api/admin/draft'){const input=await readJSON(req,4*1024*1024);const s=M.state(db);revision(input?.revision,s);const draft=M.content(db,input.content,s.draft.socialLinks);db.prepare('UPDATE state SET draft=?,revision=revision+1 WHERE id=1').run(JSON.stringify(draft));M.audit(db,'Draft saved');return json(res,200,stateResponse())}
    if(method==='POST'&&p==='/api/admin/publish'){const input=await readJSON(req,2048);const s=M.state(db);revision(input?.revision,s);M.content(db,s.draft);db.exec('BEGIN IMMEDIATE');try{db.prepare('INSERT INTO history(created,content) VALUES(?,?)').run(Date.now(),JSON.stringify(s.published));db.exec('DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT 10); UPDATE state SET published=draft,published_revision=revision WHERE id=1;');db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}M.audit(db,'Portfolio published');return json(res,200,stateResponse())}
    if(method==='GET'&&p==='/api/admin/history')return json(res,200,db.prepare('SELECT id,created FROM history ORDER BY id DESC').all());
    if(method==='POST'&&p==='/api/admin/restore'){const input=await readJSON(req,2048),s=M.state(db);revision(input?.revision,s);if(!Number.isSafeInteger(input.id))error(400,'Invalid version');const h=db.prepare('SELECT content FROM history WHERE id=?').get(input.id);if(!h)error(404,'Version not found');const draft=M.content(db,JSON.parse(h.content));db.prepare('UPDATE state SET draft=?,revision=revision+1 WHERE id=1').run(JSON.stringify(draft));M.audit(db,'Previous publication restored to draft');return json(res,200,stateResponse())}
    if(method==='POST'&&p==='/api/admin/media'){
-    if(!['image/jpeg','image/png','image/webp'].includes(req.headers['content-type']))error(415,'JPEG, PNG or WebP only');if(uploadBusy)error(429,'One image at a time');uploadBusy=true;
-    try{const input=await body(req,10*1024*1024);let bytes;try{const source=sharp(input,{limitInputPixels:16_000_000,failOn:'error'});const meta=await source.metadata();if(!['jpeg','png','webp'].includes(meta.format)||meta.pages>1||!meta.width||!meta.height||meta.width*meta.height>16_000_000)error(400,'Invalid or unsupported image');bytes=await source.rotate().resize({width:2000,height:2000,fit:'inside',withoutEnlargement:true}).webp({quality:82}).toBuffer()}catch(e){if(e.status)throw e;error(400,'Invalid or unsupported image')}
-     if(bytes.length>3*1024*1024)error(413,'Processed image is too large');const quota=db.prepare('SELECT count(*) n,coalesce(sum(size),0) total FROM media').get();if(quota.n>=150||quota.total+bytes.length>120*1024*1024)error(413,'Media quota reached');const id=randomBytes(16).toString('hex');db.prepare('INSERT INTO media VALUES(?,?,?,?)').run(id,bytes,bytes.length,Date.now());M.audit(db,'Photo uploaded to private library');return json(res,201,{id,size:bytes.length})
+    if(!uploadTypes.has(req.headers['content-type']))error(415,'Choose a JPEG, PNG, WebP, AVIF or HEIC photo.');
+    if(uploadBusy)error(429,'Another photo is still uploading. Try again when it finishes.');
+    uploadBusy=true;
+    try{
+     const bytes=await preparePhoto(await body(req,MAX_UPLOAD_BYTES));
+     const quota=db.prepare('SELECT count(*) n,coalesce(sum(size),0) total FROM media').get();
+     if(quota.n>=M.MAX_MEDIA_COUNT||quota.total+bytes.length>M.MAX_MEDIA_BYTES)error(413,'The photo library is full. Remove unused photos before uploading more.');
+     const id=randomBytes(16).toString('hex');
+     db.prepare('INSERT INTO media VALUES(?,?,?,?)').run(id,bytes,bytes.length,Date.now());
+     M.audit(db,'Photo uploaded to private library');
+     return json(res,201,{id,size:bytes.length});
     }finally{uploadBusy=false}
    }
    const privateMedia=p.match(/^\/api\/admin\/media\/([a-f0-9]{32})$/);
    if(privateMedia){const id=privateMedia[1];if(method==='GET'){const r=db.prepare('SELECT bytes FROM media WHERE id=?').get(id);if(!r)error(404,'Not found');return respond(res,200,Buffer.from(r.bytes),'image/webp')}
-    if(method==='DELETE'){const s=M.state(db);if(M.mediaRefs(s.draft).has(id)||M.mediaRefs(s.published).has(id)||db.prepare('SELECT content FROM history').all().some(h=>M.mediaRefs(JSON.parse(h.content)).has(id)))error(409,'Image is referenced by a draft, publication or retained backup version');const r=db.prepare('DELETE FROM media WHERE id=?').run(id);if(!r.changes)error(404,'Not found');M.audit(db,'Unused photo deleted');return json(res,200,{ok:true})}}
+    if(method==='DELETE'){
+     const options=req.headers['content-type']?await readJSON(req,1024):null;
+     deletePhoto(id,options?.removeFromHistory===true);
+     return json(res,200,{ok:true});
+    }}
    error(404,'Not found');
   }catch(e){if(res.headersSent||res.destroyed)return;if(e.status){if(e.status===429)res.setHeader('Retry-After','60');return json(res,e.status,{error:e.message})}console.error('Server operation failed:',e.code||e.name);json(res,500,{error:'Server error'})}
  });server.keepAliveTimeout=5000;server.maxRequestsPerSocket=100;return server;

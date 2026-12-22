@@ -29,18 +29,19 @@
 
 .contact-heading h2 { font-size: clamp(56px, min(10vw, 14vh), 145px); overflow-wrap: anywhere; }
 .contact-email {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   margin-top: clamp(12px, 2.5vh, 22px);
-  padding-block: 5px;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  font-size: clamp(15px, 1.7vw, 21px);
-  text-decoration: underline;
-  text-decoration-color: var(--orbit-line);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 4px;
+  padding: 5px;
+  border-radius: 12px;
+  color: inherit;
+  transition: transform 180ms ease, background-color 180ms ease;
 }
-.contact-email:hover, .contact-email:focus-visible { text-decoration-color: var(--orbit-blue); }
+.contact-email-icon { display: block; width: clamp(36px, 3.2vw, 48px); height: auto; }
+.contact-email:hover, .contact-email:focus-visible { transform: translateY(-2px); background: #1717140a; }
+.contact-email:focus-visible { outline: 2px solid var(--orbit-blue); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .contact-email { transition: none; } }
 
 .contact-footer {
   display: flex;

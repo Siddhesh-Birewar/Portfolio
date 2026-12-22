@@ -94,24 +94,9 @@
       edge(H * .60, 'right', H * .48, 'Hero → About');
     }
 
-    // Use the gap between the About introduction and the panels when it is wide enough.
-    const aboutSection = document.getElementById('about');
-    const introEnd = aboutSection.querySelector('.about-intro').getBoundingClientRect().bottom -
-      aboutSection.getBoundingClientRect().top;
-    const detailsStart = aboutSection.querySelector('.about-details')
-      ? yIn('.about-details', 'about')
-      : introEnd + H * .16;
-    const aboutLane = mix(introEnd, detailsStart, .52);
-    const crossesAbout = !small && detailsStart - introEnd >= 58;
+    // Run along the outer margin beside the aligned About rows.
     let side = 'right';
-    if (crossesAbout) {
-      const turn = clamp(aboutLane - H * .43, H * .09, H * .28);
-      edge(about + turn - H * .07, 'right', aboutLane - turn + H * .07, 'About · entry');
-      add(about + turn, W * .77, aboutLane - turn, 83, 'About · between panels');
-      add(about + turn + H * .10, W * .44, aboutLane - turn - H * .10, 93, 'About · cross the break');
-      edge(about + turn + H * .22, 'left', aboutLane - turn - H * .22, 'About · far margin');
-      side = 'left';
-    } else if (small && yIn('.about-head', 'about') > navHeight + 60) {
+    if (small && yIn('.about-head', 'about') > navHeight + 60) {
       const opening = yIn('.about-head', 'about') - 28;
       add(about - H * .07, W * .81, opening + H * .07, 53, 'About · above the heading');
       add(about + H * .012, W * .87, opening - H * .012, 39, 'About · turn into the margin');
