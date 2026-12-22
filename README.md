@@ -47,23 +47,29 @@ The dashboard supports editable main portfolio copy, three project cards, achiev
 
 ## Tests
 
-Run `npm test`. The HTTP integration suite uses a temporary database, simulated Google token exchange and synthetic authenticator seed. It checks the OAuth redirect and PKCE parameters, callback state and identity checks, enrollment, repeated sign-ins, used-code rejection, throttling and the dashboard access boundary. It also exercises draft moves, publication, media privacy, restore and logout. Use the local setup steps to verify the real Google account and phone enrollment.
+Run `npm test`. The HTTP integration suite uses a temporary database, simulated Google token exchange and synthetic authenticator seed. It checks the OAuth redirect and PKCE parameters, callback state and identity checks, enrollment, repeated sign-ins, used-code rejection, throttling and the dashboard access boundary. It also exercises draft moves, publication, media privacy, restore and logout. Public tests cover protected previews, bounded processing, backup recovery, HTTPS enrollment restrictions, and the Pages export. Use the local setup steps to verify the real Google account and phone enrollment.
 
-## Backup
+## Backup and recovery
 
-`npm run backup` creates a consistent SQLite snapshot in `backups/` using the SQLite backup API. It includes content, media, the encrypted authenticator seed and session state, so protect it like a secret. Store encrypted copies outside your web server and keep the encryption key separately in private storage. After restoring a database, run the local authenticator reset before serving it so old sessions are revoked, then enroll again. Keep `data/` and `backups/` out of source control. Do not copy a live SQLite file alone because WAL data may be missing.
+`npm run backup` creates a private SQLite snapshot in `backups/`. It includes content, media, and encrypted enrollment state. The export removes active sessions and pending sign-ins. When the app opens a restored backup, it automatically revokes login state and requires authenticator enrollment on the local host. The verified Google account binding is retained.
 
-## Deployment: do not expose the local development port
+Store encrypted backup copies separately from the encryption key. Keep `data/`, `backups/`, and `.env` private. Use `npm run revoke:sessions` to revoke current sessions while preserving the enrolled authenticator.
 
-This is a **local-first implementation**, not an independently certified production deployment. A static host (GitHub Pages, Netlify static-only or a plain HTML file) cannot run the private dashboard. Use a persistent Node-capable server, with a persistent encrypted volume for the database, a managed HTTPS reverse proxy and a restricted runtime account. Run only one server process against this database. The server binds to 127.0.0.1 and validates the configured external Host and exact Origin. Use a dedicated subdomain and HTTPS. For example, after obtaining a domain and setting up your TLS proxy:
+## Share with Cloudflare Pages
 
-```sh
-PUBLIC_ORIGIN=https://portfolio.example.com PORT=3000 DATA_DIR=/private/portfolio-data npm start
-```
+Run `npm run export:public` after publishing from the local dashboard. The generated `dist/` directory is a static snapshot for the requested `siddheshbirewar.pages.dev` project, subject to name availability. It includes public certificates and memories as watermarked previews and keeps the owner service and its database local.
 
-`portfolio.example.com` is an example, not your domain. A reverse proxy must forward the actual host and route HTTPS requests to loopback port 3000; HTTP should redirect to HTTPS at the proxy. Secure cookies and HSTS activate in HTTPS mode. HTTP mode accepts only loopback origins and is for local testing. Configure proxy body/time limits, real client IP/rate limits, DDoS protections and a managed WAF. The built-in per-peer limit deliberately does not trust user-supplied forwarded IP headers; behind a shared reverse proxy it can temporarily lock out the owner along with attackers, so add infrastructure-level controls. Keep OS/Node/Sharp updated; review npm audit/security advisories and install from the committed dependency lockfile on your deployment platform.
+Follow [CLOUDFLARE-PAGES.md](CLOUDFLARE-PAGES.md) for Direct Upload and update steps. Each new local publication needs a fresh export and deployment. The public snapshot uses script hashes in its Content Security Policy.
 
-Before public launch, register the deployed origin and callback in Google Cloud, verify TLS, test backup and recovery, configure alerting and edge throttles, verify hosting permissions and obtain independent security testing. Do not deploy with real sensitive material until these are configured. Every publicly published photo is downloadable, so only publish photos you have permission to share, and avoid sensitive certificate identifiers or private information.
+## Public media protection and security review
+
+Certificates and memories use watermarked, resized previews on the public website. The owner library serves the stored copies after authentication. Photo drag and media context menus are suppressed to discourage casual copying. Visitors can still save rendered responses or take screenshots.
+
+The application serves embedded artwork as cacheable, content-addressed assets. Public image conversions and their cache are bounded. Private responses remain uncached.
+
+The previously shared Google OAuth client secret still needs replacement. Keep its replacement in the local environment. See [SECURITY-AUDIT.md](SECURITY-AUDIT.md) for the reviewed scope, fixes, verification, and remaining deployment checks.
+
+For a future persistent Node deployment, configure an exact HTTPS public origin, its Google callback, encrypted persistent storage, per-client edge rate limits, and callback log redaction. Initial and recovery authenticator enrollment require the local host.
 
 ## Files
 - `server.cjs`: server, explicit routes, authentication, cookies, upload processing and security controls.
@@ -72,6 +78,6 @@ Before public launch, register the deployed origin and callback in Google Cloud,
 - `private/admin.html`, `private/login.html` and `assets/`: dashboard/login pages and UI, using the approved palette.
 - `owner-auth.cjs`: Google sign-in, authenticator enrollment and session issuance.
 - `scripts/reset-totp.cjs` and `scripts/backup.cjs`: local owner utilities.
-- `tests/security.test.cjs`: automated integration regression tests.
+- `tests/security.test.cjs` and `tests/public-security.test.cjs`: isolated authentication, media, backup, and export regression checks.
 
 OWASP guidance used: Authorization, Authentication, File Upload, Session Management and CSRF Prevention Cheat Sheets (https://cheatsheetseries.owasp.org/).

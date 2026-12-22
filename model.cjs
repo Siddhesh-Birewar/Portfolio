@@ -22,10 +22,21 @@ const socialAccents=new Set(['blue','orange','neutral']);
 const hexId=/^[0-9a-f]{32}$/;
 function openDB(dir){fs.mkdirSync(dir,{recursive:true,mode:0o700});const f=path.join(dir,'portfolio.sqlite');const db=new DatabaseSync(f);try{fs.chmodSync(f,0o600)}catch{};db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=4000; CREATE TABLE IF NOT EXISTS failures(bucket TEXT PRIMARY KEY, start INTEGER NOT NULL, count INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1), draft TEXT NOT NULL, published TEXT NOT NULL, revision INTEGER NOT NULL, published_revision INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY, bytes BLOB NOT NULL, size INTEGER NOT NULL, created INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, created INTEGER NOT NULL, event TEXT NOT NULL); CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, created INTEGER NOT NULL, content TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS google_owner (id INTEGER PRIMARY KEY CHECK(id=1), sub TEXT NOT NULL, seed BLOB, last_step INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS app_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS google_flows (token TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL, verifier TEXT NOT NULL, expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS totp_flows (token TEXT PRIMARY KEY, sub TEXT NOT NULL, csrf TEXT NOT NULL, seed BLOB, expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS mfa_sessions (token TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires INTEGER NOT NULL, touched INTEGER NOT NULL);
- `);const init=JSON.stringify(initial());db.prepare('INSERT OR IGNORE INTO state VALUES(1,?,?,0,0)').run(init,init);return db}
+ `);
+ const restore=db.prepare("SELECT value FROM app_metadata WHERE key='restore_requires_enrollment'").get();
+ if(restore?.value==='1'){
+  db.exec('BEGIN IMMEDIATE');
+  try{
+   db.exec("DELETE FROM mfa_sessions; DELETE FROM google_flows; DELETE FROM totp_flows; UPDATE google_owner SET seed=NULL,last_step=-1 WHERE id=1; DELETE FROM app_metadata WHERE key='restore_requires_enrollment';");
+   audit(db,'Backup restored; owner enrollment reset');
+   db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error}
+ }
+ const init=JSON.stringify(initial());db.prepare('INSERT OR IGNORE INTO state VALUES(1,?,?,0,0)').run(init,init);return db}
 const token=()=>randomBytes(32).toString('hex');const hashToken=t=>createHash('sha256').update(t).digest('hex');
 const aboutFields=[
  ['aboutWhoTitle','aboutWhoBody','who am i'],

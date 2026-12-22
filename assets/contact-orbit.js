@@ -142,12 +142,16 @@
     message.textContent = 'Loading social links…';
     retry.disabled = true;
     try {
-      const response = await fetch('/api/social-links', {
-        credentials: 'omit',
-        signal: AbortSignal.timeout(8000)
-      });
-      if (!response.ok) throw Error('Unable to load social links');
-      const { links } = await response.json();
+      let data = window.PORTFOLIO_STATIC_SOCIAL;
+      if (!data) {
+        const response = await fetch('/api/social-links', {
+          credentials: 'omit',
+          signal: AbortSignal.timeout(8000)
+        });
+        if (!response.ok) throw Error('Unable to load social links');
+        data = await response.json();
+      }
+      const { links } = data;
       if (!Array.isArray(links)) throw Error('Invalid social link response');
       retry.hidden = true;
       if (!links.length) {

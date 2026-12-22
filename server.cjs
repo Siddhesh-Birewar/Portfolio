@@ -1,9 +1,18 @@
 'use strict';
-const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),{randomBytes,timingSafeEqual}=require('node:crypto');
+const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),{randomBytes,timingSafeEqual,createHash}=require('node:crypto');
 const M=require('./model.cjs');
 const {MAX_UPLOAD_BYTES,uploadTypes,preparePhoto}=require('./media.cjs');
+const {publicPreview,createPreviewCache}=require('./public-media.cjs');
 const {createOwnerAuth,readOwnerConfig}=require('./owner-auth.cjs');
-const template=fs.readFileSync(path.join(__dirname,'private/public.template.html'),'utf8');
+const embeddedAssets=new Map();
+const template=fs.readFileSync(path.join(__dirname,'private/public.template.html'),'utf8')
+ .replace(/data:image\/(png|webp|jpeg);base64,([A-Za-z0-9+/=]+)/g,(_,format,data)=>{
+  const bytes=Buffer.from(data,'base64');
+  const digest=createHash('sha256').update(bytes).digest('hex').slice(0,32);
+  const address=`/assets/embedded/${digest}.${format}`;
+  embeddedAssets.set(address,{bytes,type:'image/'+format});
+  return address;
+ });
 const adminHTML=()=>fs.readFileSync(path.join(__dirname,'private/admin.html'),'utf8');
 const loginHTML=()=>fs.readFileSync(path.join(__dirname,'private/login.html'),'utf8');
 const totpHTML=()=>fs.readFileSync(path.join(__dirname,'private/totp.html'),'utf8');
@@ -11,6 +20,7 @@ const assets={
  '/assets/owner.css':['owner.css','text/css; charset=utf-8'],
  '/assets/login.js':['login.js','text/javascript; charset=utf-8'],
  '/assets/admin.js':['admin.js','text/javascript; charset=utf-8'],
+ '/assets/public-media.js':['public-media.js','text/javascript; charset=utf-8'],
  '/assets/about.css':['about.css','text/css; charset=utf-8'],
  '/assets/about.js':['about.js','text/javascript; charset=utf-8'],
  '/assets/work.css':['work.css','text/css; charset=utf-8'],
@@ -157,6 +167,21 @@ function createServer({db,origin='http://127.0.0.1:3000',ownerConfig=readOwnerCo
  const url=new URL(origin);if(url.pathname!=='/'||url.search||url.hash||url.username||url.password||!['http:','https:'].includes(url.protocol)||url.origin!==origin)throw Error('PUBLIC_ORIGIN must be an exact origin, without trailing slash or path');
  const secure=url.protocol==='https:';if(!secure&&!['127.0.0.1','localhost','[::1]'].includes(url.hostname))throw Error('HTTPS is required except for local loopback testing');
  let uploadBusy=false;
+ const previews=createPreviewCache();
+ let publicCache=null;
+ function publishedPage(){
+  const {published_revision:revision}=db.prepare('SELECT published_revision FROM state WHERE id=1').get();
+  if(publicCache?.revision===revision)return publicCache;
+  const {published}=M.state(db);
+  const galleries=[...(published.achievements||[]),...(published.memories||[])];
+  publicCache={
+   revision,content:published,markup:renderPublic(published),
+   media:M.mediaRefs(published,{publicOnly:true}),
+   galleryMedia:new Set(galleries.map(entry=>entry.image)),
+   label:[published.copy.heroFirst,published.copy.heroLast].filter(Boolean).join(' ').trim()
+  };
+  return publicCache;
+ }
  const requireOwner=req=>{const user=ownerAuth.session(req);if(!user)error(401,'Sign in as the owner');return user};
  const sameOrigin=req=>{if(req.headers.origin!==origin||req.headers['sec-fetch-site']==='cross-site')error(403,'Cross-origin request blocked')};
  const csrf=(req,s)=>{sameOrigin(req);if(!safeEqual(req.headers['x-csrf-token'],s.csrf))error(403,'Invalid request token')};
@@ -221,10 +246,17 @@ function createServer({db,origin='http://127.0.0.1:3000',ownerConfig=readOwnerCo
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=(), usb=()');res.setHeader('Cross-Origin-Resource-Policy','same-origin');res.setHeader('Cross-Origin-Opener-Policy','same-origin');res.setHeader('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'");if(secure)res.setHeader('Strict-Transport-Security','max-age=31536000');
   try{
    if(req.headers.host!==url.host)error(400,'Unexpected host');if(!req.url?.startsWith('/')||req.url.startsWith('//'))error(400,'Invalid path');const requestURL=new URL(req.url,origin),p=requestURL.pathname,method=req.method;
-   if(method==='GET'&&p==='/')return html(res,renderPublic(M.state(db).published));
-   if(method==='GET'&&p==='/api/social-links')return json(res,200,{links:M.state(db).published.socialLinks.filter(link=>link.enabled)});
+   if(p==='/admin'||p==='/login'||p.startsWith('/auth/')||p.startsWith('/api/admin/')||p==='/assets/admin.js'){
+    res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
+   }
+   if(method==='GET'&&p==='/')return html(res,publishedPage().markup);
+   if(method==='GET'&&p==='/api/social-links')return json(res,200,{links:publishedPage().content.socialLinks.filter(link=>link.enabled)});
    if(p==='/login'||p.startsWith('/auth/'))return await ownerAuth.handle(req,res,requestURL);
    if(method==='GET'&&p==='/admin')return ownerAuth.session(req)?html(res,adminHTML()):redirect(res,'/login');
+   if(method==='GET'&&embeddedAssets.has(p)){
+    const {bytes,type}=embeddedAssets.get(p);
+    return respond(res,200,bytes,type,{'Cache-Control':'public, max-age=31536000, immutable'});
+   }
    if(method==='GET'&&Object.hasOwn(assets,p)){
     if(p==='/assets/admin.js')requireOwner(req);
     const [name,type,headers]=assets[p];
@@ -234,7 +266,20 @@ function createServer({db,origin='http://127.0.0.1:3000',ownerConfig=readOwnerCo
     }
     catch(e){if(e.code==='ENOENT')error(404,'Asset not found');throw e}
    }
-   const publicMedia=p.match(/^\/media\/([a-f0-9]{32})$/);if(method==='GET'&&publicMedia){if(!M.mediaRefs(M.state(db).published,{publicOnly:true}).has(publicMedia[1]))error(404,'Not found');const r=db.prepare('SELECT bytes FROM media WHERE id=?').get(publicMedia[1]);if(!r)error(404,'Not found');return respond(res,200,Buffer.from(r.bytes),'image/webp')}
+   const publicMedia=p.match(/^\/media\/([a-f0-9]{32})$/);
+   if(method==='GET'&&publicMedia){
+    if(req.headers['sec-fetch-site']==='cross-site')error(403,'Cross-site embedding blocked');
+    const id=publicMedia[1],page=publishedPage();
+    if(!page.media.has(id))error(404,'Not found');
+    const row=db.prepare('SELECT bytes FROM media WHERE id=?').get(id);
+    if(!row)error(404,'Not found');
+    const bytes=await previews.get(page.revision+':'+id,()=>publicPreview(Buffer.from(row.bytes),page.label,page.galleryMedia.has(id)));
+    if(publishedPage().revision!==page.revision)error(409,'The gallery changed. Reload the page.');
+    return respond(res,200,bytes,'image/webp',{
+     'Content-Disposition':'inline; filename="portfolio-preview.webp"',
+     'X-Robots-Tag':'noindex, noimageindex, noarchive'
+    });
+   }
    if(!p.startsWith('/api/admin/'))error(404,'Not found');const session=requireOwner(req);if(method!=='GET'){csrf(req,session);
     if(method==='POST'&&p==='/api/admin/media')throttle('upload-owner',150,60000);
     else throttle('write-owner',120,60000);
@@ -251,11 +296,15 @@ function createServer({db,origin='http://127.0.0.1:3000',ownerConfig=readOwnerCo
     uploadBusy=true;
     try{
      const bytes=await preparePhoto(await body(req,MAX_UPLOAD_BYTES));
-     const quota=db.prepare('SELECT count(*) n,coalesce(sum(size),0) total FROM media').get();
-     if(quota.n>=M.MAX_MEDIA_COUNT||quota.total+bytes.length>M.MAX_MEDIA_BYTES)error(413,'The photo library is full. Remove unused photos before uploading more.');
      const id=randomBytes(16).toString('hex');
-     db.prepare('INSERT INTO media VALUES(?,?,?,?)').run(id,bytes,bytes.length,Date.now());
-     M.audit(db,'Photo uploaded to private library');
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      const quota=db.prepare('SELECT count(*) n,coalesce(sum(size),0) total FROM media').get();
+      if(quota.n>=M.MAX_MEDIA_COUNT||quota.total+bytes.length>M.MAX_MEDIA_BYTES)error(413,'The photo library is full. Remove unused photos before uploading more.');
+      db.prepare('INSERT INTO media VALUES(?,?,?,?)').run(id,bytes,bytes.length,Date.now());
+      M.audit(db,'Photo uploaded to private library');
+      db.exec('COMMIT');
+     }catch(e){db.exec('ROLLBACK');throw e}
      return json(res,201,{id,size:bytes.length});
     }finally{uploadBusy=false}
    }
@@ -287,4 +336,14 @@ if(require.main===module){
   process.exitCode=1;
  }
 }
-module.exports={createServer,renderPublic};
+function publicAssets(){
+ const files=new Map(embeddedAssets);
+ const privateNames=new Set(['/assets/admin.js','/assets/login.js','/assets/owner.css']);
+ for(const [address,[name,type]] of Object.entries(assets)){
+  if(privateNames.has(address))continue;
+  if(name==='Gambarino-Regular.woff2'&&!fs.existsSync(path.join(__dirname,'assets',name)))continue;
+  files.set(address,{bytes:fs.readFileSync(path.join(__dirname,'assets',name)),type});
+ }
+ return files;
+}
+module.exports={createServer,renderPublic,publicAssets};

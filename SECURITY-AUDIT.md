@@ -1,45 +1,61 @@
-# Portfolio security audit
+# Portfolio security review
 
-## Scope and results
+Reviewed December 23, 2026.
 
-Reviewed the local Node application, Google OAuth and TOTP integration, SQLite schema, dashboard and public templates, media pipeline, recovery scripts, environment handling and npm lockfile on December 22, 2026. Used source inspection, existing local integration tests with simulated Google responses, read-only database inspection and ordinary loopback HTTP checks. No traffic or load testing was sent to a public deployment.
+## Scope and evidence
 
-The integration suite passed. It covers the owner boundary, Google callback state and identity checks, TOTP enrollment and replay rejection, CSRF, private media access, upload validation and the dashboard workflow. `npm audit --omit=dev` returned zero known advisories for the locked npm dependencies. That check does not cover all bundled native libraries, the OS, browser, deployed reverse proxy or Google Cloud settings.
+The review covered the Node server, published and draft content boundaries, owner Google identity verification, TOTP, cookies, CSRF, URL validation, media processing and deletion, public asset delivery, backup recovery, and the Cloudflare Pages export.
 
-The local process listens on `127.0.0.1:3000`. The database and data directory are mode `0600` and `0700`, respectively. Before the review, the database had no enrolled Google owner, no active MFA sessions and no rows in the legacy password tables. The new `.env` is ignored by Git and is mode `0600`.
+Verification used the existing owner integration suite and new isolated regression checks. Each test uses disposable SQLite storage and synthetic accounts and photos. Six tests passed with zero failures. The npm advisory check returned zero known advisories for the installed dependency tree. Native codecs, the operating system, Cloudflare account configuration, Google Cloud configuration, and a live public deployment require separate verification.
 
-## Findings
+## Findings and status
 
-| ID | Severity | Evidence | Impact and remediation |
-| --- | --- | --- | --- |
-| 1 | High priority credential exposure | OAuth client secret was shared in the chat | Treat this copy as exposed. Rotate the client secret in Google Cloud, update the local environment with the replacement, then disable the old secret. A client secret alone does not satisfy the Google owner and TOTP checks. |
-| 2 | Medium | `owner-auth.cjs:144–160` and `owner-auth.cjs:211–225` | First enrollment and enrollment after a reset trust access to the configured Google account. If that Google account is already compromised during this window, an unauthorized user can bind an authenticator. Require a short-lived, one-use enrollment approval generated on the host and keep owner enrollment local. |
-| 3 | Medium when publicly exposed | `owner-auth.cjs:96–103` | Google sign-in starts are limited by socket peer address. Clients behind a shared reverse proxy or NAT may share one quota, so unrelated traffic can delay owner access. Enforce per-client limits at a trusted edge and restrict owner sign-in routes at that edge. |
-| 4 | Medium when publicly exposed | `server.cjs:22–24`, `server.cjs:39`, `server.cjs:43` | The unauthenticated homepage renders and sends roughly 4.4 MB per response. Public images are also read from SQLite and sent with `no-store`. Sustained traffic can consume bandwidth and block the main process on rendering or database work. Move immutable artwork out of HTML and cache public assets or a versioned published page. Keep drafts and auth responses private and uncached. |
-| 5 | Medium in recovery | `scripts/backup.cjs:3`, `owner-auth.cjs:77–88` | Database backups include owner session rows and the last accepted TOTP time step. Restoring a recent backup with the same key can restore a still-valid session that had been logged out or move replay tracking backwards. Exclude transient auth tables from backup exports or clear them as an enforced restore step before serving traffic. |
-| 6 | Medium hardening | `owner-auth.cjs:77–88`, `owner-auth.cjs:227–238`, `server.cjs:44–50` | A valid local session authorizes publishing and other changes until logout or expiry. Google security events do not end the local session and publish requires no fresh authentication. Add a local revoke-all command that preserves enrollment and require recent authentication for high-impact actions. Consider Google security-event handling where supported. |
-| 7 | Low hardening | `owner-auth.cjs:195–207`, `server.cjs:61`, `model.cjs` audit helper | Invalid TOTP attempts and throttling are not recorded as security events. The database audit is local and bounded. Record aggregate failure and lockout events without codes, cookies or query strings. Set an alert for repeated failures and enrollment or reset events. |
-| 8 | Low deployment risk | `owner-auth.cjs:119–140` | Google sends the authorization code and state in the callback query. The application does not log them. A proxy or telemetry stack that records full URLs could retain them. Redact the callback query and auth headers at every logging layer. |
-| 9 | Low hardening | `server.cjs:51–55`, `server.cjs:59` | Upload admission and media-reference checks rely on a single Node process. With several workers sharing SQLite, the count-check/write and reference-check/delete pairs can race. Keep the documented single-process deployment or make these operations atomic across workers. |
+| Priority | Status | Finding and action |
+| --- | --- | --- |
+| High | OPEN | The owner confirmed that the Google OAuth secret previously pasted in chat still needs replacement. Create a replacement in Google Cloud, update the local environment, and disable the exposed secret. Values are excluded from Git and the Pages export. |
+| Medium | FIXED | Public gallery requests previously returned the stored owner copies. They now return resized, watermarked previews. Private media continues to require an owner session. |
+| Medium | FIXED | The homepage embedded several megabytes of artwork. The server extracts this artwork into explicit content-addressed routes with immutable caching and caches rendered published content by revision. |
+| Medium | FIXED | Generating public previews could create unbounded image work. Processing is limited to two active conversions, 24 queued tasks, and a 32 MiB result cache. Requests for the same image share a conversion. |
+| Medium | FIXED | Upload quota checks and media inserts were separate operations. A single SQLite transaction now checks and inserts atomically. Image decoding remains serialized within each server. |
+| Medium | FIXED | Backups retained active sessions and pending sign-ins. Backup exports now clear transient authentication tables, restrict file access before copying, and mark restores for automatic session revocation and authenticator re-enrollment. |
+| Medium | FIXED | First-time owner authenticator enrollment was available on an HTTPS public origin. Initial enrollment and recovery enrollment now require the local HTTP host. The verified Google subject binding is retained. |
+| Low | FIXED | There was no independent local command to revoke sessions while preserving enrollment. Use `npm run revoke:sessions`. |
+| Low | FIXED | Invalid authenticator attempts lacked an audit event. Rejected verification is now recorded without the code or secret. |
+| Low | FIXED | Private routes had no explicit search-engine exclusion. Owner pages and APIs now send noindex headers. Public gallery previews also discourage image indexing and cross-site embedding. |
+| Deployment | PREPARED | A Pages export contains published content, public runtime assets, and protected image previews. Private dashboard files, draft-only photos, the database, sessions, and configuration files are excluded. |
+| Deployment | OPEN | The requested Cloudflare Pages project name must be available in the owner's account. Cloudflare authentication, deployment, HTTPS response headers, and the final public URL remain unverified. |
 
-TOTP protects the dashboard after enrollment and rejects code reuse. A typed authenticator code can still be relayed in real time. An origin-bound passkey or security key at the owner access layer provides stronger protection for a publicly reachable dashboard. [NIST guidance on phishing resistance](https://pages.nist.gov/800-63-4/sp800-63b.html#phishing-resistance)
+## Controls checked
 
-## Controls verified
+- Google ID tokens are verified with the established library. The callback checks a one-time state, nonce, verified owner email, authoritative Google identity, and the pinned subject after enrollment.
+- Successful Google sign-in leads to mandatory TOTP. The accepted time step is updated with session issuance in one transaction. Used codes are rejected.
+- Owner routes require server-side sessions. Session cookies are HttpOnly and SameSite Strict, with Secure and the __Host- prefix on HTTPS. Sessions expire after 30 idle minutes or eight total hours.
+- Writes require the configured Origin and a CSRF token. Public visitors cannot access private library files or mutate dashboard content.
+- Content is validated against exact field schemas. SQL values use bound parameters. HTML and inline JSON are escaped.
+- Uploads are restricted by decoded raster type, input bytes, pixel count, output size, and library quota. Stored output is re-encoded WebP with original metadata removed. HEIC conversion on macOS uses a fixed executable and generated temporary paths with a timeout and cleanup.
+- File serving uses explicit asset maps and validated generated media identifiers. Local environment and database paths are outside public serving.
+- Publishing makes images public only when referenced by published content. A later removal invalidates the application preview cache by publication revision.
+- The Pages exporter writes into a generated directory, validates existing output ownership, generates script hashes for its Content Security Policy, includes an explicit 404 page, and reads a consistent database snapshot.
+- Browsing, keyboard controls, touch galleries, and reduced-motion behavior remain available. Copy deterrents apply to photo drag and media context menus.
 
-- The Google login uses an exact redirect URI, PKCE, one-time state, ID token validation, a nonce, a verified owner email and a Google subject ID binding after enrollment.
-- The Google callback alone cannot issue a dashboard session. The app issues a new opaque session only after a valid TOTP and stores the accepted time step in the same transaction.
-- Dashboard writes require a session, an exact Origin check and a CSRF token. Private download routes require a session. Public downloads check for references in published content.
-- SQL values are parameterized. The application escapes editable public text and JSON and uses text nodes for dashboard rendering. Uploads are restricted to supported raster formats and re-encoded as WebP with input size, pixel and output limits.
-- The server sends a restrictive script policy, frame denial, no-referrer and MIME-sniffing protection. A deployment configured with an HTTPS origin also sets Secure cookies and HSTS. That deployment path requires separate review against the actual proxy and TLS settings.
+## Copy protection
 
-## References and limits
+A public image must reach the visitor's browser to be displayed. Watermarks, previews, drag suppression, and context-menu suppression discourage casual copying. Screenshots, browser inspection, and saved rendered responses remain possible. These controls do not provide download prevention.
 
-Rotate the disclosed OAuth credential before relying on it. [Google OAuth credential handling](https://developers.google.com/identity/protocols/oauth2/resources/best-practices)
+Publication history and local backups may retain photos. Explicit permanent deletion from history removes the matching references. A Pages removal takes effect after creating and deploying a new export. Previously downloaded files or prior Cloudflare deployments can retain copies.
 
-Treat MFA enrollment and reset as sensitive operations. [OWASP MFA guidance](https://cheatsheetseries.owasp.org/cheatsheets/Multifactor_Authentication_Cheat_Sheet.html)
+## Hosting considerations
 
-Apply rate limits and caching at the edge before publishing. [OWASP denial-of-service guidance](https://cheatsheetseries.owasp.org/cheatsheets/Denial_of_Service_Cheat_Sheet.html)
+The Node application uses persistent SQLite and owner authentication. For the requested pages.dev address, use the public export described in CLOUDFLARE-PAGES.md and keep the owner service local. Future online editing would require a separately hosted persistent backend or an explicit migration.
 
-Keep callback queries and authentication material out of access logs. [OWASP logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html)
+For a future public Node deployment, verify the registered OAuth origin and callback, HTTPS and Secure cookies, persistent encrypted storage, restrictive host access, per-client edge throttling, and callback log redaction. The app intentionally relies on the socket peer address rather than trusting arbitrary forwarded IP headers. A proxy can place visitors in a shared quota.
 
-A source review and local integration tests cannot establish that a site has no vulnerabilities. Production access controls, Google Cloud consent settings, reverse-proxy logging and throttling, TLS, alerting, backups and live sign-in require separate verification.
+## Remaining verification
+
+The review does not establish that every vulnerability has been found. The exposed credential, operating-system patch level, bundled native-library advisories, Google account recovery settings, and Cloudflare deployment permissions remain open checks. The public Pages artifact avoids shipping the owner service and its credentials.
+
+## References
+
+- [Google OAuth credential practices](https://developers.google.com/identity/protocols/oauth2/resources/best-practices)
+- [OWASP cheat sheets](https://cheatsheetseries.owasp.org/)
+- [Cloudflare Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/)

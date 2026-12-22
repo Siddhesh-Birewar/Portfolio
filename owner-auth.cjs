@@ -152,6 +152,10 @@ function createOwnerAuth({
       return nextLogin(res, 'account', clear);
     }
 
+    if (secure && !owner?.seed) {
+      return nextLogin(res, 'enroll-locally', clear);
+    }
+
     const prior = tokenHash(req, 'totp');
     if (prior) db.prepare('DELETE FROM totp_flows WHERE token=?').run(prior);
     const raw = M.token();
@@ -196,6 +200,7 @@ function createOwnerAuth({
     const pending = pendingTotp(req);
     if (!pending) fail(401, 'Sign in with Google again to continue.');
     const { row, owner, enrolling } = pending;
+    if (secure && enrolling) fail(403, 'Enroll Google Authenticator on the local host first.');
     csrf(req, row);
     throttle('totp-flow:' + row.token, 5, FLOW_AGE * 1000);
     throttle('totp-owner', 15, FLOW_AGE * 1000);
@@ -204,7 +209,10 @@ function createOwnerAuth({
     const seed = enrolling ? row.seed : owner.seed;
     const secret = unseal(config.key, row.sub, seed);
     const result = await verify({ secret, token: input.code, epochTolerance: 15 });
-    if (!result.valid) fail(401, 'Code invalid or expired. Try the current code.');
+    if (!result.valid) {
+      M.audit(db, 'Authenticator verification rejected');
+      fail(401, 'Code invalid or expired. Try the current code.');
+    }
     const now = Date.now();
     const raw = M.token();
 
@@ -242,6 +250,7 @@ function createOwnerAuth({
   function loginPage(req, res, query) {
     if (session(req)) return redirect(res, '/admin');
     const notices = new Map([
+      ['enroll-locally', 'Enroll Google Authenticator on the local host before enabling owner sign-in on the public domain.'],
       ['expired', 'Sign-in expired. Start again with Google.'],
       ['cancelled', 'Google sign-in was cancelled.'],
       ['google', 'Google sign-in could not be verified. Try again.'],
