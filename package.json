@@ -12,7 +12,8 @@
     "backup": "node --env-file-if-exists=.env scripts/backup.cjs",
     "reset:totp": "node --env-file-if-exists=.env scripts/reset-totp.cjs",
     "revoke:sessions": "node --env-file-if-exists=.env scripts/revoke-sessions.cjs",
-    "export:public": "node --env-file-if-exists=.env scripts/export-public.cjs"
+    "export:public": "node --env-file-if-exists=.env scripts/export-public.cjs",
+    "verify:public": "node --env-file-if-exists=.env scripts/verify-public.cjs"
   },
   "dependencies": {
     "google-auth-library": "11.4.1",

@@ -57,7 +57,7 @@ Store encrypted backup copies separately from the encryption key. Keep `data/`, 
 
 ## Share with Cloudflare Pages
 
-Run `npm run export:public` after publishing from the local dashboard. The generated `dist/` directory is a static snapshot for the requested `siddheshbirewar.pages.dev` project, subject to name availability. It includes public certificates and memories as watermarked previews and keeps the owner service and its database local.
+Run `npm run export:public` after publishing from the local dashboard. The export automatically checks for private files, unpublished photos, credentials, and malformed security headers. You can rerun these checks with `npm run verify:public`. The generated `dist/` directory is a static snapshot for the requested `siddheshbirewar.pages.dev` project, subject to name availability. It includes public certificates and memories as watermarked previews and keeps the owner service and its database local.
 
 Follow [CLOUDFLARE-PAGES.md](CLOUDFLARE-PAGES.md) for Direct Upload and update steps. Each new local publication needs a fresh export and deployment. The public snapshot uses script hashes in its Content Security Policy.
 

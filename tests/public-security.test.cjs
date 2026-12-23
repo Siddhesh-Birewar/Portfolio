@@ -154,6 +154,7 @@ test('HTTPS owner enrollment is blocked until authenticator setup on the local h
 test('Pages export contains only published previews and a complete public asset graph',async t=>{
  const {db}=await fixture(t);
  const {exportPublic}=require('../scripts/export-public.cjs');
+ const {verifyPublic}=require('../scripts/verify-public.cjs');
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'portfolio-pages-test-'));
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const bytes=await sharp({create:{width:160,height:120,channels:3,background:'#313745'}}).webp().toBuffer();
@@ -184,6 +185,29 @@ test('Pages export contains only published previews and a complete public asset 
  for(const [,body] of markup.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)){
   if(body.trim())assert.ok(headers.includes(createHash('sha256').update(body).digest('base64')));
  }
+ const verify=()=>verifyPublic(target,{authorizedMedia:new Set([image]),forbiddenValues:['fixture-secret-value-123456']});
+ assert.equal(verify().photos,1);
+ const accidentalConfig=path.join(target,'.env');
+ fs.writeFileSync(accidentalConfig,'SECRET=fixture');
+ assert.throws(verify,/Unexpected file/);
+ fs.unlinkSync(accidentalConfig);
+ const accidentalPhoto=path.join(target,'media',privateImage);
+ fs.writeFileSync(accidentalPhoto,bytes);
+ assert.throws(verify,/Unpublished photo/);
+ fs.unlinkSync(accidentalPhoto);
+ fs.writeFileSync(path.join(target,'index.html'),markup+'fixture-secret-value-123456');
+ assert.throws(verify,/Sensitive configuration value/);
+ fs.writeFileSync(path.join(target,'index.html'),markup);
+ fs.writeFileSync(path.join(target,'index.html'),markup+'<script>window.fixtureChanged=true;</script>');
+ assert.throws(verify,/Content Security Policy hash/);
+ fs.writeFileSync(path.join(target,'index.html'),markup);
+ fs.writeFileSync(path.join(target,'_headers'),headers+'\n'+'x'.repeat(2001));
+ assert.throws(verify,/2,000 character limit/);
+ fs.writeFileSync(path.join(target,'_headers'),headers);
+ const linked=path.join(target,'linked-file');
+ fs.symlinkSync(path.join(target,'index.html'),linked);
+ assert.throws(verify,/Symbolic link/);
+ fs.unlinkSync(linked);
  // Re-export is supported, while unrelated output directories stay intact.
  await exportPublic(db,target);
  const unrelated=path.join(dir,'unrelated');

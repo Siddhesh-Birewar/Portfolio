@@ -338,9 +338,15 @@ if(require.main===module){
 }
 function publicAssets(){
  const files=new Map(embeddedAssets);
- const privateNames=new Set(['/assets/admin.js','/assets/login.js','/assets/owner.css']);
+ const publicNames=new Set([
+  '/assets/about.css','/assets/about.js','/assets/work.css',
+  '/assets/work-cropnet.webp','/assets/work-fitbitgo.webp','/assets/work-homely.webp',
+  '/assets/contact-orbit.css','/assets/contact-orbit.js','/assets/car-route.js',
+  '/assets/public-media.js','/assets/intro-flicker.mp3','/assets/portfolio-music.mp3',
+  '/assets/Gambarino-Regular.woff2'
+ ]);
  for(const [address,[name,type]] of Object.entries(assets)){
-  if(privateNames.has(address))continue;
+  if(!publicNames.has(address))continue;
   if(name==='Gambarino-Regular.woff2'&&!fs.existsSync(path.join(__dirname,'assets',name)))continue;
   files.set(address,{bytes:fs.readFileSync(path.join(__dirname,'assets',name)),type});
  }

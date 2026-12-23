@@ -7,6 +7,7 @@ const {createHash}=require('node:crypto');
 const M=require('../model.cjs');
 const {renderPublic,publicAssets}=require('../server.cjs');
 const {publicPreview}=require('../public-media.cjs');
+const {verifyPublic}=require('./verify-public.cjs');
 
 const marker='.portfolio-public-export';
 const safeJSON=value=>JSON.stringify(value).replace(/[<>&\u2028\u2029]/g,char=>
@@ -72,6 +73,7 @@ async function exportPublic(db,destination){
   X-Robots-Tag: noindex, noimageindex, noarchive
 `);
   fs.writeFileSync(path.join(stage,marker),'Published portfolio export\n');
+  verifyPublic(stage,{authorizedMedia:publicIds});
   if(fs.existsSync(destination)){
    fs.renameSync(destination,previous);
    moved=true;

@@ -25,6 +25,16 @@ Verification used the existing owner integration suite and new isolated regressi
 | Deployment | PREPARED | A Pages export contains published content, public runtime assets, and protected image previews. Private dashboard files, draft-only photos, the database, sessions, and configuration files are excluded. |
 | Deployment | OPEN | The requested Cloudflare Pages project name must be available in the owner's account. Cloudflare authentication, deployment, HTTPS response headers, and the final public URL remain unverified. |
 
+## Follow-up performance and export review
+
+The follow-up review found offscreen certificate animation, repeated resampling of large memory photos, and long text blur entrances contributing to perceived lag. Certificate and portrait loops now stop outside the viewport. Memory cards use bounded 384 × 512 drawing surfaces, fewer deformation bands, and a 24-item cache. The portrait prepares its colour layer once per layout, and text entrances use shorter, smaller groups.
+
+An instrumented Chromium fixture at 1440 × 900 with 60 certificates and 60 memories used approximately 193 ms of callback CPU during the original 1.8-second Memories interaction and 93 ms after the changes. The slowest observed Memories callback decreased from 22.4 ms to 2.5 ms. Hidden certificate and portrait callbacks were absent in the final sample. These are local synthetic measurements and do not establish a frame-rate guarantee for every device.
+
+Public export assets now use an explicit allowlist. Every export is verified before it replaces the upload directory. Verification checks exact public files, authorized published photos, configured secret values from the local environment, common credential signatures, symbolic links, owner-route links, required security headers, and Cloudflare's 2,000-character header-line limit. Negative regression checks demonstrate rejection of private files, unpublished photos, secret values, symlinks, and oversized header lines.
+
+The fresh npm advisory check reported zero known dependency advisories. The earlier exposed OAuth credential remains unresolved until it is replaced. The Cloudflare account, final deployment, and operating-system patch state remain unverified.
+
 ## Controls checked
 
 - Google ID tokens are verified with the established library. The callback checks a one-time state, nonce, verified owner email, authoritative Google identity, and the pinned subject after enrollment.

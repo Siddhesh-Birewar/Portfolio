@@ -6,7 +6,8 @@ The requested project name is `siddheshbirewar`. Cloudflare assigns `https://sid
 
 1. Run the local portfolio with `npm start`.
 2. Sign in locally with Google and your authenticator, update the galleries, and select **Publish changes**.
-3. From the project directory, run `npm run export:public`.
+3. From the project directory, run `npm run export:public`. This verifies the generated files before replacing the export.
+4. Run `npm run verify:public` immediately before uploading an existing export.
 
 The generated `dist/` directory includes the published portfolio and its public assets. Certificates and memories use watermarked copies. The exporter reads a consistent SQLite snapshot.
 
